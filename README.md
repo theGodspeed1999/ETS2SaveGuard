@@ -4,7 +4,8 @@ A lightweight Windows desktop utility for protecting **Euro Truck Simulator 2** 
 
 ## Features
 
-- **Real-Time Save Protection**: Watches local (`profiles`) and Steam Cloud (`steam_profiles`) saves and creates a rolling `Latest` backup after autosaves settle.
+- **Two-Moment Session Protection (Near-Zero Idle CPU)**: Instead of constantly backing up every autosave tick while you drive, ETS2 Save Guard scans and backs up at two key moments—when Euro Truck Simulator 2 **starts** and when it **stops** (with optional continuous file watching in Settings).
+- **Steam & TruckersMP Support**: Launch directly through **Steam** or **TruckersMP**, or let ETS2 Save Guard automatically protect your saves whenever `eurotrucks2.exe` starts and exits from either launcher.
 - **Corruption & Reset-to-Zero Detection**: Verifies SII headers (`ScsC`, `BSII`, `3nK`, `SiiNunit`), detects `0x00` null-byte power-loss corruption, truncated files, and sudden save-size collapses before touching backups.
 - **Two-Tier Power-Safe Backups**: Keeps an immutable user-locked `Master` copy and an atomically swapped `Latest` copy, plus a `Quarantine` copy before restoring.
 - **Pre-Launch & Startup Quick Scan**: Checks saves on app startup, when `eurotrucks2.exe` starts, or via **Quick Scan & Launch ETS2**.

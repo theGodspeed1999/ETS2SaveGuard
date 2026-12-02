@@ -2,6 +2,13 @@ using System.Text.Json;
 
 namespace ETS2SaveGuard.Core.Models;
 
+public enum LaunchPlatform
+{
+    Steam,
+    TruckersMP,
+    CustomExe
+}
+
 /// <summary>
 /// User-configurable application settings persisted locally in JSON.
 /// </summary>
@@ -14,6 +21,9 @@ public sealed class AppSettings
 
     public string? CustomEts2RootPath { get; set; }
     public string? CustomGameExePath { get; set; }
+    public string? CustomTruckersMpExePath { get; set; }
+    public LaunchPlatform PreferredLaunchPlatform { get; set; } = LaunchPlatform.Steam;
+    public bool ContinuousFileWatch { get; set; }
     public string BackupStoragePath { get; set; } = GetDefaultBackupStoragePath();
     public string UpdateRepository { get; set; } = Services.GitHubUpdateService.DefaultRepository;
     public bool CheckUpdatesOnStartup { get; set; }

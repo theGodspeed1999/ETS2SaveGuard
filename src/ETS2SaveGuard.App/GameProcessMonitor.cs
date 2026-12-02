@@ -1,21 +1,23 @@
 using System.Diagnostics;
+using ETS2SaveGuard.Core.Models;
 
 namespace ETS2SaveGuard.App;
 
 /// <summary>
-/// Polls eurotrucks2.exe every 2000 ms using a lightweight WinForms timer and triggers pre-launch scans.
+/// Lightweight monitor that detects eurotrucks2.exe start and stop transitions (Steam or TruckersMP).
 /// </summary>
 public sealed class GameProcessMonitor : IDisposable
 {
     private const string GameProcessName = "eurotrucks2";
     private const string SteamLaunchUri = "steam://rungameid/227300";
-    private const int PollIntervalMs = 2000;
+    private const int PollIntervalMs = 3000;
 
     private readonly System.Windows.Forms.Timer _pollTimer;
     private bool _wasRunning;
     private bool _disposed;
 
     public event EventHandler? GameStarted;
+    public event EventHandler? GameStopped;
     public event EventHandler<bool>? GameRunningStateChanged;
 
     public bool IsRunning => _wasRunning;
@@ -116,29 +118,77 @@ public sealed class GameProcessMonitor : IDisposable
         return allClosed;
     }
 
-    public static void LaunchGame(string? customGameExePath)
+    public static string? FindTruckersMpLauncherPath(string? customTruckersMpExePath = null)
     {
-        string target = !string.IsNullOrWhiteSpace(customGameExePath)
-            ? customGameExePath.Trim()
-            : SteamLaunchUri;
-
-        if (!string.IsNullOrWhiteSpace(customGameExePath) && !File.Exists(target))
+        if (!string.IsNullOrWhiteSpace(customTruckersMpExePath))
         {
-            throw new FileNotFoundException($"Configured eurotrucks2.exe was not found: {target}", target);
+            string trimmed = customTruckersMpExePath.Trim();
+            return File.Exists(trimmed) ? trimmed : null;
         }
 
-        var psi = new ProcessStartInfo
+        string[] candidates =
         {
-            FileName = target,
-            UseShellExecute = true
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "TruckersMP", "TruckersMP-Launcher.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "TruckersMP Launcher", "TruckersMP-Launcher.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TruckersMP", "TruckersMP-Launcher.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "TruckersMP", "TruckersMP-Launcher.exe")
         };
 
-        if (!string.IsNullOrWhiteSpace(customGameExePath))
-        {
-            psi.WorkingDirectory = Path.GetDirectoryName(target) ?? string.Empty;
-        }
+        return candidates.FirstOrDefault(File.Exists);
+    }
 
-        Process.Start(psi);
+    public static void LaunchGame(
+        LaunchPlatform platform,
+        string? customGameExePath,
+        string? customTruckersMpExePath)
+    {
+        switch (platform)
+        {
+            case LaunchPlatform.TruckersMP:
+            {
+                string? launcherPath = FindTruckersMpLauncherPath(customTruckersMpExePath);
+                if (string.IsNullOrWhiteSpace(launcherPath))
+                {
+                    throw new FileNotFoundException(
+                        "TruckersMP-Launcher.exe was not found. Configure its path in Settings or install TruckersMP.");
+                }
+
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = launcherPath,
+                    WorkingDirectory = Path.GetDirectoryName(launcherPath) ?? string.Empty,
+                    UseShellExecute = true
+                });
+                break;
+            }
+
+            case LaunchPlatform.CustomExe:
+            {
+                if (string.IsNullOrWhiteSpace(customGameExePath) || !File.Exists(customGameExePath.Trim()))
+                {
+                    throw new FileNotFoundException(
+                        $"Configured eurotrucks2.exe was not found: {customGameExePath}");
+                }
+
+                string target = customGameExePath.Trim();
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = target,
+                    WorkingDirectory = Path.GetDirectoryName(target) ?? string.Empty,
+                    UseShellExecute = true
+                });
+                break;
+            }
+
+            case LaunchPlatform.Steam:
+            default:
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = SteamLaunchUri,
+                    UseShellExecute = true
+                });
+                break;
+        }
     }
 
     private void OnPollTimerTick(object? sender, EventArgs e)
@@ -150,6 +200,7 @@ public sealed class GameProcessMonitor : IDisposable
         }
 
         bool transitionedToRunning = !_wasRunning && currentlyRunning;
+        bool transitionedToStopped = _wasRunning && !currentlyRunning;
         _wasRunning = currentlyRunning;
 
         GameRunningStateChanged?.Invoke(this, currentlyRunning);
@@ -157,6 +208,10 @@ public sealed class GameProcessMonitor : IDisposable
         if (transitionedToRunning)
         {
             GameStarted?.Invoke(this, EventArgs.Empty);
+        }
+        else if (transitionedToStopped)
+        {
+            GameStopped?.Invoke(this, EventArgs.Empty);
         }
     }
 

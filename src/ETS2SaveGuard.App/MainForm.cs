@@ -49,6 +49,7 @@ public sealed class MainForm : Form
     private Button _restoreLatestButton = null!;
     private Button _restoreMasterButton = null!;
     private Button _quickScanLaunchButton = null!;
+    private ContextMenuStrip _launchMenu = null!;
     private Button _scanAllButton = null!;
     private Button _settingsButton = null!;
     private Button _dependenciesButton = null!;
@@ -275,8 +276,27 @@ public sealed class MainForm : Form
         _restoreMasterButton = CreateActionButton("Restore Master", Color.FromArgb(71, 85, 105));
         _restoreMasterButton.Click += (_, _) => HandleRestoreSelected(BackupTier.Master);
 
-        _quickScanLaunchButton = CreateActionButton("Quick Scan & Launch ETS2", Color.FromArgb(22, 163, 74));
-        _quickScanLaunchButton.Click += (_, _) => HandleQuickScanAndLaunch();
+        _launchMenu = new ContextMenuStrip
+        {
+            BackColor = BgSurface,
+            ForeColor = TextPrimary
+        };
+        var launchSteamItem = new ToolStripMenuItem("Launch via Steam (ETS2)");
+        launchSteamItem.Click += (_, _) => HandleQuickScanAndLaunch(LaunchPlatform.Steam);
+        var launchTmpItem = new ToolStripMenuItem("Launch via TruckersMP");
+        launchTmpItem.Click += (_, _) => HandleQuickScanAndLaunch(LaunchPlatform.TruckersMP);
+        var launchCustomItem = new ToolStripMenuItem("Launch Custom eurotrucks2.exe");
+        launchCustomItem.Click += (_, _) => HandleQuickScanAndLaunch(LaunchPlatform.CustomExe);
+        _launchMenu.Items.Add(launchSteamItem);
+        _launchMenu.Items.Add(launchTmpItem);
+        _launchMenu.Items.Add(launchCustomItem);
+
+        _quickScanLaunchButton = CreateActionButton("Quick Scan & Launch ▾", Color.FromArgb(22, 163, 74));
+        _quickScanLaunchButton.Click += (_, _) =>
+        {
+            launchCustomItem.Visible = !string.IsNullOrWhiteSpace(_settings.CustomGameExePath);
+            _launchMenu.Show(_quickScanLaunchButton, new Point(0, _quickScanLaunchButton.Height));
+        };
 
         _scanAllButton = CreateActionButton("Scan All Now", Color.FromArgb(56, 58, 64));
         _scanAllButton.Click += (_, _) => RunQuickScan(promptUserOnFailure: true, sourceLabel: "Manual scan");
@@ -389,17 +409,23 @@ public sealed class MainForm : Form
         _gameMonitor.GameRunningStateChanged += (_, isRunning) =>
         {
             UpdateGameRunningIndicator(isRunning);
-            AppendLogSafe(isRunning ? "Detected eurotrucks2.exe started." : "Detected eurotrucks2.exe exited.");
         };
         _gameMonitor.GameStarted += (_, _) =>
         {
-            BeginInvoke(() => RunQuickScan(promptUserOnFailure: true, sourceLabel: "Game launch scan"));
+            BeginInvoke(() => HandleGameStartedSession());
+        };
+        _gameMonitor.GameStopped += (_, _) =>
+        {
+            BeginInvoke(async () => await HandleGameStoppedSessionAsync());
         };
     }
 
     private void OnMainFormLoad(object? sender, EventArgs e)
     {
-        AppendLog("ETS2 Save Guard started.");
+        string modeLabel = _settings.ContinuousFileWatch
+            ? "Continuous File Watch"
+            : "Two-Moment (Game Start & Stop)";
+        AppendLog($"ETS2 Save Guard started ({modeLabel}).");
         RefreshProfilesAndWatchers();
         UpdateGameRunningIndicator(_gameMonitor.IsRunning);
         _gameMonitor.Start();
@@ -514,7 +540,8 @@ public sealed class MainForm : Form
             _isPopulatingGrid = false;
         }
 
-        _watcherService.UpdateWatchedProfiles(profiles);
+        _watcherService.UpdateWatchedProfiles(
+            _settings.ContinuousFileWatch ? profiles : Array.Empty<ProfileInfo>());
         UpdateSelectedProfileUi();
     }
 
@@ -772,7 +799,7 @@ public sealed class MainForm : Form
         RefreshProfilesAndWatchers();
     }
 
-    private void HandleQuickScanAndLaunch()
+    private void HandleQuickScanAndLaunch(LaunchPlatform platform)
     {
         bool allClearOrRestored = RunQuickScan(promptUserOnFailure: true, sourceLabel: "Pre-launch scan");
         if (!allClearOrRestored)
@@ -781,17 +808,86 @@ public sealed class MainForm : Form
             return;
         }
 
+        BackupMonitoredProfilesIfNewer("Pre-launch backup");
+
         try
         {
-            GameProcessMonitor.LaunchGame(_settings.CustomGameExePath);
-            AppendLog(string.IsNullOrWhiteSpace(_settings.CustomGameExePath)
-                ? "Launched Euro Truck Simulator 2 via Steam."
-                : $"Launched Euro Truck Simulator 2 ({_settings.CustomGameExePath}).");
+            GameProcessMonitor.LaunchGame(
+                platform,
+                _settings.CustomGameExePath,
+                _settings.CustomTruckersMpExePath);
+
+            string targetLabel = platform switch
+            {
+                LaunchPlatform.TruckersMP => "TruckersMP",
+                LaunchPlatform.CustomExe => _settings.CustomGameExePath ?? "Custom exe",
+                _ => "Steam (ETS2)"
+            };
+            AppendLog($"Launched Euro Truck Simulator 2 via {targetLabel}.");
         }
         catch (Exception ex)
         {
             AppendLog($"Failed to launch ETS2: {ex.Message}");
             MessageBox.Show(this, ex.Message, "Launch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void HandleGameStartedSession()
+    {
+        AppendLog("Moment 1 — ETS2 started (Steam / TruckersMP). Scanning profiles...");
+        bool healthy = RunQuickScan(promptUserOnFailure: true, sourceLabel: "Game start scan");
+        if (healthy)
+        {
+            BackupMonitoredProfilesIfNewer("Game start backup");
+        }
+    }
+
+    private async Task HandleGameStoppedSessionAsync()
+    {
+        AppendLog("Moment 2 — ETS2 stopped. Waiting for save flush before final backup...");
+        await Task.Delay(2500);
+        if (IsDisposed)
+        {
+            return;
+        }
+
+        BackupMonitoredProfilesIfNewer("Game exit backup");
+    }
+
+    private void BackupMonitoredProfilesIfNewer(string sourceLabel)
+    {
+        int updatedCount = 0;
+        foreach (ProfileRowState rowState in _rowStateByKey.Values.ToList())
+        {
+            ProfileInfo profile = rowState.Profile;
+            if (!profile.AutoWatchEnabled)
+            {
+                continue;
+            }
+
+            BackupUpdateResult result = _backupManager.TryUpdateLatestCopy(
+                profile.ProfileHexId,
+                profile.SourcePath,
+                profile.IsSteamCloud);
+
+            if (result.Outcome == BackupUpdateOutcome.Updated)
+            {
+                updatedCount++;
+                AppendLog($"[{sourceLabel}] Backed up '{profile.DecodedName}' to Latest.");
+            }
+            else if (result.Outcome == BackupUpdateOutcome.Failed)
+            {
+                AppendLog($"[{sourceLabel}] Backup warning for '{profile.DecodedName}': {result.Message}");
+            }
+        }
+
+        if (updatedCount > 0)
+        {
+            RefreshProfilesAndWatchers();
+        }
+        else
+        {
+            AppendLog($"[{sourceLabel}] All monitored profiles already up to date.");
         }
     }
 
@@ -1367,8 +1463,10 @@ public sealed class MainForm : Form
     {
         private readonly TextBox _ets2RootBox;
         private readonly TextBox _gameExeBox;
+        private readonly TextBox _truckersMpBox;
         private readonly TextBox _backupRootBox;
         private readonly TextBox _updateRepoBox;
+        private readonly CheckBox _continuousWatchCheck;
         private readonly CheckBox _checkUpdatesOnStartupCheck;
         private readonly CheckBox _minimizeToTrayCheck;
         private readonly CheckBox _startWithWindowsCheck;
@@ -1381,6 +1479,9 @@ public sealed class MainForm : Form
             {
                 CustomEts2RootPath = current.CustomEts2RootPath,
                 CustomGameExePath = current.CustomGameExePath,
+                CustomTruckersMpExePath = current.CustomTruckersMpExePath,
+                PreferredLaunchPlatform = current.PreferredLaunchPlatform,
+                ContinuousFileWatch = current.ContinuousFileWatch,
                 BackupStoragePath = current.GetEffectiveBackupStoragePath(),
                 UpdateRepository = current.UpdateRepository,
                 CheckUpdatesOnStartup = current.CheckUpdatesOnStartup,
@@ -1400,14 +1501,14 @@ public sealed class MainForm : Form
             BackColor = BgDark;
             ForeColor = TextPrimary;
             Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
-            ClientSize = new Size(590, 390);
+            ClientSize = new Size(600, 455);
 
             var layout = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 Padding = new Padding(16),
                 ColumnCount = 3,
-                RowCount = 8
+                RowCount = 10
             };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 165));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -1429,9 +1530,17 @@ public sealed class MainForm : Form
                 "Leave blank to launch via Steam (steam://rungameid/227300)",
                 isFile: true);
 
-            _backupRootBox = AddFolderRow(
+            _truckersMpBox = AddFolderRow(
                 layout,
                 2,
+                "TruckersMP Launcher:",
+                current.CustomTruckersMpExePath ?? string.Empty,
+                "Leave blank to auto-detect TruckersMP-Launcher.exe",
+                isFile: true);
+
+            _backupRootBox = AddFolderRow(
+                layout,
+                3,
                 "Backup Storage Folder:",
                 current.GetEffectiveBackupStoragePath(),
                 string.Empty,
@@ -1457,9 +1566,20 @@ public sealed class MainForm : Form
                 BorderStyle = BorderStyle.FixedSingle,
                 Margin = new Padding(0, 6, 8, 6)
             };
-            layout.Controls.Add(repoLabel, 0, 3);
-            layout.Controls.Add(_updateRepoBox, 1, 3);
+            layout.Controls.Add(repoLabel, 0, 4);
+            layout.Controls.Add(_updateRepoBox, 1, 4);
             layout.SetColumnSpan(_updateRepoBox, 2);
+
+            _continuousWatchCheck = new CheckBox
+            {
+                Text = "Continuous real-time file watcher (off = scan/backup only at game start & stop)",
+                Checked = current.ContinuousFileWatch,
+                AutoSize = true,
+                ForeColor = TextPrimary,
+                Margin = new Padding(0, 8, 0, 4)
+            };
+            layout.Controls.Add(_continuousWatchCheck, 1, 5);
+            layout.SetColumnSpan(_continuousWatchCheck, 2);
 
             _checkUpdatesOnStartupCheck = new CheckBox
             {
@@ -1467,9 +1587,9 @@ public sealed class MainForm : Form
                 Checked = current.CheckUpdatesOnStartup,
                 AutoSize = true,
                 ForeColor = TextPrimary,
-                Margin = new Padding(0, 8, 0, 4)
+                Margin = new Padding(0, 4, 0, 4)
             };
-            layout.Controls.Add(_checkUpdatesOnStartupCheck, 1, 4);
+            layout.Controls.Add(_checkUpdatesOnStartupCheck, 1, 6);
             layout.SetColumnSpan(_checkUpdatesOnStartupCheck, 2);
 
             _minimizeToTrayCheck = new CheckBox
@@ -1480,7 +1600,7 @@ public sealed class MainForm : Form
                 ForeColor = TextPrimary,
                 Margin = new Padding(0, 4, 0, 4)
             };
-            layout.Controls.Add(_minimizeToTrayCheck, 1, 5);
+            layout.Controls.Add(_minimizeToTrayCheck, 1, 7);
             layout.SetColumnSpan(_minimizeToTrayCheck, 2);
 
             _startWithWindowsCheck = new CheckBox
@@ -1491,7 +1611,7 @@ public sealed class MainForm : Form
                 ForeColor = TextPrimary,
                 Margin = new Padding(0, 4, 0, 12)
             };
-            layout.Controls.Add(_startWithWindowsCheck, 1, 6);
+            layout.Controls.Add(_startWithWindowsCheck, 1, 8);
             layout.SetColumnSpan(_startWithWindowsCheck, 2);
 
             var buttons = new FlowLayoutPanel
@@ -1526,7 +1646,7 @@ public sealed class MainForm : Form
 
             buttons.Controls.Add(cancelBtn);
             buttons.Controls.Add(saveBtn);
-            layout.Controls.Add(buttons, 1, 7);
+            layout.Controls.Add(buttons, 1, 9);
             layout.SetColumnSpan(buttons, 2);
 
             Controls.Add(layout);
@@ -1579,8 +1699,8 @@ public sealed class MainForm : Form
                 {
                     using var ofd = new OpenFileDialog
                     {
-                        Filter = "ETS2 Executable (eurotrucks2.exe)|eurotrucks2.exe|Executable (*.exe)|*.exe",
-                        Title = "Select eurotrucks2.exe"
+                        Filter = "Executable (*.exe)|*.exe",
+                        Title = "Select Executable"
                     };
                     if (ofd.ShowDialog(this) == DialogResult.OK)
                     {
@@ -1622,7 +1742,12 @@ public sealed class MainForm : Form
                 ? null
                 : _gameExeBox.Text.Trim();
 
+            UpdatedSettings.CustomTruckersMpExePath = string.IsNullOrWhiteSpace(_truckersMpBox.Text)
+                ? null
+                : _truckersMpBox.Text.Trim();
+
             UpdatedSettings.BackupStoragePath = backupPath;
+            UpdatedSettings.ContinuousFileWatch = _continuousWatchCheck.Checked;
             UpdatedSettings.UpdateRepository = string.IsNullOrWhiteSpace(_updateRepoBox.Text)
                 ? GitHubUpdateService.DefaultRepository
                 : _updateRepoBox.Text.Trim();
