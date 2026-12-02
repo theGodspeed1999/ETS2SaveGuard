@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>ETS2SaveGuard</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>theGodspeed1999</Authors>
+    <Product>ETS2 Save Guard</Product>
+    <Description>Lightweight Windows save-protection utility for Euro Truck Simulator 2.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\ETS2SaveGuard.Core\ETS2SaveGuard.Core.csproj" />
+  </ItemGroup>
+
+</Project>
