@@ -12,7 +12,12 @@
     <Authors>theGodspeed1999</Authors>
     <Product>ETS2 Save Guard</Product>
     <Description>Lightweight Windows save-protection utility for Euro Truck Simulator 2.</Description>
+    <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="app.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\ETS2SaveGuard.Core\ETS2SaveGuard.Core.csproj" />

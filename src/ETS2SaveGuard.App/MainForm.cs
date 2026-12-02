@@ -910,6 +910,7 @@ public sealed class MainForm : Form
         {
             bool isRunning = GameProcessMonitor.CheckIsGameRunning();
             using var prompt = new RestorePromptForm(profile, report, state, hasLatest, hasMaster, isRunning);
+            prompt.Icon = Icon;
             prompt.ShowDialog(Visible ? this : null);
 
             if (prompt.Choice == RestorePromptChoice.RestoreLatest)
@@ -1022,6 +1023,7 @@ public sealed class MainForm : Form
             },
             showStartupOption);
 
+        prompt.Icon = Icon;
         prompt.ShowDialog(this);
 
         if (showStartupOption && prompt.DontAskAgain)
@@ -1281,6 +1283,26 @@ public sealed class MainForm : Form
 
     private Icon CreateGuardIcon()
     {
+        try
+        {
+            Assembly asm = Assembly.GetExecutingAssembly();
+            string? resourceName = asm.GetManifestResourceNames()
+                .FirstOrDefault(n => n.EndsWith("app.ico", StringComparison.OrdinalIgnoreCase));
+            if (resourceName != null)
+            {
+                using Stream? stream = asm.GetManifestResourceStream(resourceName);
+                if (stream != null)
+                {
+                    _generatedIcon = new Icon(stream);
+                    return _generatedIcon;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back to programmatically drawn icon if embedded resource cannot be loaded.
+        }
+
         using var bmp = new Bitmap(32, 32);
         using (Graphics g = Graphics.FromImage(bmp))
         {
